@@ -11,13 +11,18 @@
   index.json           — {"at": unix, "ch": [[название, id], ...]}  (только каналы, у которых есть программа;
                          каналы с описаниями идут раньше — при одинаковом названии приложение берёт первый)
   epg/<id>.json        — {"epg_data": [{"name", "time", "time_to", "descr"?, "img"?}, ...]}  (формат epg.ott-play.com)
-Окно: 2 дня назад … 4 дня вперёд. Описание: жанр · текст, до 400 знаков.
+Окно: 8 дней назад … 4 дня вперёд (архив у провайдеров 7–14 дней). Описание: жанр · текст, до 400 знаков;
+у передач старше 2 суток описаний нет — так сайт укладывается в 1 ГБ Pages.
+Источник с «~» впереди (~метка@ссылка) — только донор прошлых дней: его каналы в выдачу не попадают, если канал
+с тем же названием уже есть, а прошлые передачи дополняют такие каналы.
+Прошлые дни копятся: --hist файл (hist.json.gz, в Actions хранится в кэше) — прошедшие передачи прошлых сборок.
+Пробелы до первой передачи канала заполняются из истории, из других источников с тем же id («=») и с тем же названием.
 """
-import gzip, json, os, re, shutil, sys, tempfile, time, urllib.request
+import gzip, json, os, re, shutil, sys, tarfile, tempfile, time, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
-BACK, FWD = 2 * 86400, 4 * 86400 + 6 * 3600   # приложение держит 4 дня вперёд; +6 ч — до следующей сборки
+BACK, FWD = 8 * 86400, 4 * 86400 + 6 * 3600   # приложение держит 4 дня вперёд; +6 ч — до следующей сборки
 
 def open_src(src):
     """Поток XML. Ссылку сначала скачиваем во временный файл: распакованный XMLTV в память не кладём."""
@@ -27,6 +32,11 @@ def open_src(src):
         fd, path = tempfile.mkstemp(suffix='.xmltv')
         with os.fdopen(fd, 'wb') as f, urllib.request.urlopen(req, timeout=600) as r:
             shutil.copyfileobj(r, f, 1 << 20)
+    if tarfile.is_tarfile(path):   # epg.team отдаёт .xml.tar.gz — берём первый файл архива
+        t = tarfile.open(path, 'r:*')
+        for m in t:
+            if m.isfile():
+                return t.extractfile(m)
     f = open(path, 'rb')
     gz = f.read(2) == b'\x1f\x8b'
     f.seek(0)
@@ -47,8 +57,22 @@ def safe(id_):
     # имя файла: id как есть, только без / \ и управляющих символов
     return re.sub(r'[\\/\x00-\x1f?#%]', '_', id_)
 
-def main(out, srcs, aliases=None):
+def nname(n):   # название для сравнения каналов разных источников: без регистра, «HD» и знаков
+    n = re.sub(r'\b(hd|fhd|uhd|4k|sd|hevc)\b', '', n.lower())
+    return re.sub(r'[\W_]+', '', n)
+
+def fill(rows, donor, now, lo):
+    """Дополнить прошлое канала передачами донора, которые закончились до первой передачи канала."""
+    first = min(rows) if rows else now
+    n = 0
+    for s, r in donor.items():
+        if s >= lo and r['time_to'] <= min(first + 60, now) and s not in rows:
+            rows[s] = r; n += 1
+    return n
+
+def main(out, srcs, aliases=None, hist=None):
     now = int(time.time())
+    donorOnly = set()   # id каналов из источников «~»
     names, progs, owner = {}, {}, {}   # owner: id -> номер источника
     icons = {}   # id -> логотип канала из источника (<icon> у <channel>): у плейлистов без tvg-logo (TapTV) значки берутся отсюда
     byTag = {}   # метка -> {id в источнике: id в выдаче}
@@ -56,7 +80,8 @@ def main(out, srcs, aliases=None):
     for si, src in enumerate(srcs):
         mine = {}   # id в этом источнике -> id в выдаче
         same = src.startswith('=')
-        src = src.lstrip('=')
+        donor = src.startswith('~')
+        src = src.lstrip('=~')
         m = re.match(r'^(\w+)@(.+)$', src)
         tag, src = (m.group(1), m.group(2)) if m else ('', src)
         alt = {}
@@ -69,8 +94,10 @@ def main(out, srcs, aliases=None):
                 mine[cid] = cid
                 return cid
             if cid not in mine:
-                mine[cid] = cid if owner.get(cid, si) == si else '%d~%s' % (si, cid)
+                mine[cid] = cid if owner.get(cid, si) == si and not donor else '%d~%s' % (si, cid)
                 owner.setdefault(mine[cid], si)
+                if donor:
+                    donorOnly.add(mine[cid])
             return mine[cid]
         try:
             stream = open_src(src)
@@ -117,6 +144,38 @@ def main(out, srcs, aliases=None):
             if cid not in progs or score(rows) > score(progs[cid]):
                 progs[cid] = rows
                 owner[cid] = 0
+    # прошлые дни: история прошлых сборок, те же id у источников «=», те же названия у других источников
+    lo = now - BACK
+    old = {}
+    if hist and os.path.exists(hist):
+        try:
+            with gzip.open(hist, 'rt', encoding='utf-8') as f:
+                old = json.load(f)
+        except Exception as ex:
+            print('hist FAILED', ex)
+    byName = {}
+    for cid in progs:
+        for n in names.get(cid) or [cid]:
+            byName.setdefault(nname(n), []).append(cid)
+    nh = na_ = nn = 0
+    for cid, rows in progs.items():
+        if cid in donorOnly:
+            continue
+        nh += fill(rows, {r['time']: r for r in old.get(cid, [])}, now, lo)
+        for alt in alts:
+            if cid in alt and alt[cid] is not rows:
+                na_ += fill(rows, alt[cid], now, lo)
+        seen = {cid}
+        for n in names.get(cid) or []:
+            for other in byName.get(nname(n), []):
+                if other not in seen:
+                    seen.add(other)
+                    nn += fill(rows, progs[other], now, lo)
+    print('past filled: hist %d, same id %d, same name %d' % (nh, na_, nn))
+    # доноры «~»: в выдачу только каналы, которых больше ни у кого нет
+    for cid in list(donorOnly):
+        if cid in progs and any(o not in donorOnly for n in names.get(cid) or [] for o in byName.get(nname(n), [])):
+            del progs[cid]
     if not progs:
         sys.exit('no programmes')
     extra, na = [], 0   # свои соответствия
@@ -136,11 +195,39 @@ def main(out, srcs, aliases=None):
     if os.path.isdir(out):
         shutil.rmtree(out)
     os.makedirs(os.path.join(out, 'epg'))
-    chans, total, logos = [], 0, {}
+    chans, total, logos, newHist, items = [], 0, {}, {}, []
+    old2 = now - 2 * 86400   # старые дни — без описаний и картинок
     for cid, rows in progs.items():
         if re.match(r'(\d+~)?no_?epg', cid, re.I):
             continue   # заглушки «нет программы» (no_epg, no_epg_sport…): у сотен каналов одна и та же чужая программа
-        lst = [rows[k] for k in sorted(rows)]
+        lst = [rows[k] for k in sorted(rows) if rows[k]['time_to'] > now - BACK]
+        if not lst:
+            continue
+        lst = [{k: v for k, v in r.items() if k in ('name', 'time', 'time_to')} if r['time_to'] < old2 else r for r in lst]
+        newHist[cid] = [{'name': r['name'], 'time': r['time'], 'time_to': r['time_to']} for r in lst if r['time_to'] <= now]
+        sz = [len(json.dumps(r, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) + 1 for r in lst]
+        items.append((cid, lst, sz))
+    # предел Pages — 1 ГБ: если не влезаем, сначала укорачиваем прошлое у каналов не главных источников, потом у всех
+    limit = int(os.environ.get('EPG_LIMIT_MB', '900')) << 20
+    cut = {cid: now - BACK for cid, _, _ in items}
+    def size():
+        return sum(s for cid, lst, sz in items for r, s in zip(lst, sz) if r['time_to'] > cut[cid])
+    tot = size()
+    if tot > limit:
+        for cid, _, _ in items:
+            if owner.get(cid, 0) > 0:
+                cut[cid] = old2
+        tot = size()
+    days = 7
+    while tot > limit and days >= 2:
+        for cid in cut:
+            cut[cid] = max(cut[cid], now - days * 86400) if owner.get(cid, 0) > 0 else now - days * 86400
+        tot = size(); days -= 1
+    print('size %d MB' % (tot >> 20), 'back days main', round((now - min(cut.values() or [now])) / 86400, 1))
+    for cid, lst, sz in items:
+        lst = [r for r in lst if r['time_to'] > cut[cid]]
+        if not lst:
+            continue
         fn = safe(cid)
         if cid in icons:
             logos[fn] = icons[cid]
@@ -158,10 +245,16 @@ def main(out, srcs, aliases=None):
         json.dump(logos, f, ensure_ascii=False, separators=(',', ':'))
     open(os.path.join(out, '.nojekyll'), 'w').close()
     print('channels', len(chans), 'programmes', total)
+    if hist:
+        with gzip.open(hist, 'wt', encoding='utf-8') as f:
+            json.dump(newHist, f, ensure_ascii=False, separators=(',', ':'))
+        print('hist saved', len(newHist), os.path.getsize(hist))
 
 if __name__ == '__main__':
     a = sys.argv[1:]
-    al = None
+    al = hi = None
     if '--aliases' in a:
         i = a.index('--aliases'); al = a[i + 1]; del a[i:i + 2]
-    main(a[0], a[1:], al)
+    if '--hist' in a:
+        i = a.index('--hist'); hi = a[i + 1]; del a[i:i + 2]
+    main(a[0], a[1:], al, hi)

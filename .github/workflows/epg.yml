@@ -15,14 +15,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # прошедшие передачи прошлых сборок: копим до 8 дней (у поставщиков часто только 1–3 дня назад)
+      - uses: actions/cache@v4
+        with:
+          path: hist.json.gz
+          key: hist-${{ github.run_id }}
+          restore-keys: hist-
       - name: Build per-channel JSON
         run: |
           # главный — полный iptvx.one (с описаниями; его id = tvg-id плейлистов), без него — облегчённая копия без описаний
           curl -fsSL --retry 3 -m 900 -o iptvx.xml.gz https://iptvx.one/epg/epg.xml.gz || curl -fsSL --retry 3 -m 900 -o iptvx.xml.gz https://raw.githubusercontent.com/Lorax121/epg_v2/main/data/EPG_LITE.xml.gz
           # only4 (1lot.tv) — те же id, что у iptvx: заменяет канал, если программа полнее («=»);
+          # online — программа ottg (те же id, ~9 дней назад); ~team — epg.team, 7 дней назад: только дополняет прошлые дни по названию канала
           # остальные — каналы, которых нет у iptvx (по названию и aliases.txt): RU/UA/спорт, UK, PL, DE, NL, TapTV (+ значки каналов в logos.json)
           S=https://epgshare01.online/epgshare01
-          python3 build.py out iptvx@iptvx.xml.gz =only4@http://1lot.tv/epg/epg.xml lorax@https://raw.githubusercontent.com/Lorax121/epg_v2/main/data/epg.xml.gz uk@$S/epg_ripper_UK1.xml.gz pl@$S/epg_ripper_PL1.xml.gz de@$S/epg_ripper_DE1.xml.gz nl@$S/epg_ripper_NL1.xml.gz taptv@http://taptv.space/epg.xml.gz --aliases aliases.txt
+          python3 build.py out iptvx@iptvx.xml.gz =only4@http://1lot.tv/epg/epg.xml lorax@https://raw.githubusercontent.com/Lorax121/epg_v2/main/data/epg.xml.gz uk@$S/epg_ripper_UK1.xml.gz pl@$S/epg_ripper_PL1.xml.gz de@$S/epg_ripper_DE1.xml.gz nl@$S/epg_ripper_NL1.xml.gz taptv@http://taptv.space/epg.xml.gz =online@http://epg.online/epg.xml.gz '~team@https://epg.team/7.1.xml.tar.gz' --aliases aliases.txt --hist hist.json.gz
           du -sh out
       - uses: actions/upload-pages-artifact@v3
         with:

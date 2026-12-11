@@ -1,0 +1,8 @@
+[Unit]
+Description=Knopka EPG build every 3 hours
+[Timer]
+OnBootSec=10min
+OnCalendar=*-*-* 00/3:20:00
+Persistent=true
+[Install]
+WantedBy=timers.target

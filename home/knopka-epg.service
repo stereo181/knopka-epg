@@ -1,0 +1,8 @@
+[Unit]
+Description=Knopka EPG build
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/opt/knopka-epg/run.sh
+Nice=10
+TimeoutStartSec=3h

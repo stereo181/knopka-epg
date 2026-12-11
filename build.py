@@ -22,7 +22,7 @@ import gzip, json, os, re, shutil, sys, tarfile, tempfile, time, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
-BACK, FWD = 8 * 86400, 4 * 86400 + 6 * 3600   # приложение держит 4 дня вперёд; +6 ч — до следующей сборки
+BACK, FWD = 8 * 86400, 2 * 86400 + 6 * 3600   # вперёд хватает 2 дней (Паша, 2026-12-11); +6 ч — до следующей сборки
 
 def open_src(src):
     """Поток XML. Ссылку сначала скачиваем во временный файл: распакованный XMLTV в память не кладём."""

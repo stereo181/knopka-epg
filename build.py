@@ -26,18 +26,29 @@ BACK, FWD = 8 * 86400, 2 * 86400 + 6 * 3600   # вперёд хватает 2 д
 
 def open_src(src):
     """Поток XML. Ссылку сначала скачиваем во временный файл: распакованный XMLTV в память не кладём."""
-    path = src
+    path, tmp = src, False
     if re.match(r'https?://', src):
         req = urllib.request.Request(src, headers={'User-Agent': 'Mozilla/5.0 (KnopkaEPG)'})
         fd, path = tempfile.mkstemp(suffix='.xmltv')
-        with os.fdopen(fd, 'wb') as f, urllib.request.urlopen(req, timeout=600) as r:
-            shutil.copyfileobj(r, f, 1 << 20)
-    if tarfile.is_tarfile(path):   # epg.team отдаёт .xml.tar.gz — берём первый файл архива
-        t = tarfile.open(path, 'r:*')
-        for m in t:
-            if m.isfile():
-                return t.extractfile(m)
-    f = open(path, 'rb')
+        tmp = True
+        try:
+            with os.fdopen(fd, 'wb') as f, urllib.request.urlopen(req, timeout=600) as r:
+                shutil.copyfileobj(r, f, 1 << 20)
+        except Exception:
+            os.unlink(path)
+            raise
+    try:
+        if tarfile.is_tarfile(path):   # epg.team отдаёт .xml.tar.gz — берём первый файл архива
+            t = tarfile.open(path, 'r:*')
+            for m in t:
+                if m.isfile():
+                    return t.extractfile(m)
+        f = open(path, 'rb')
+    finally:
+        # временный файл удаляем сразу: открытый файл читается и после удаления (Linux),
+        # иначе каждая сборка оставляла в /tmp сотни МБ и диск сервера заполнился (2026-12-17)
+        if tmp and os.name != 'nt':
+            os.unlink(path)
     gz = f.read(2) == b'\x1f\x8b'
     f.seek(0)
     return gzip.GzipFile(fileobj=f) if gz else f

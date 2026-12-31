@@ -155,6 +155,18 @@ def main(out, srcs, aliases=None, hist=None):
             if cid not in progs or score(rows) > score(progs[cid]):
                 progs[cid] = rows
                 owner[cid] = 0
+    # «use:<id> = метка:<id>» в aliases.txt: у канала в общих источниках чужая сетка — берём её целиком из указанного
+    for line in open(aliases, encoding='utf-8') if aliases else []:
+        m = re.match(r'^use:(.+?)\s+=\s+(\w+):(.+)$', line.strip())
+        good = progs.get(byTag.get(m.group(2), {}).get(m.group(3))) if m else None
+        if not good or max(r['time_to'] for r in good.values()) < now + 3 * 3600:
+            continue   # источник не скачался или кончился — остаётся прежняя сетка
+        first = min(good)
+        for cid in progs:   # и копии того же канала из других источников («7~id»)
+            if cid not in donorOnly and re.sub(r'^\d+~', '', cid) == m.group(1):
+                progs[cid] = {k: r for k, r in progs[cid].items() if r['time_to'] <= first}
+                progs[cid].update(good)
+                print('use', cid, '<-', m.group(3), len(good))
     # прошлые дни: история прошлых сборок, те же id у источников «=», те же названия у других источников
     lo = now - BACK
     old = {}

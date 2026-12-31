@@ -87,3 +87,4 @@ name:SyFy HD [DE] = de:SyFy.de
 use:bcu-kinozal-prem-1 = team:ch782
 use:bcu-kinozal-prem-2 = team:ch783
 use:bcu-kinozal-prem-3 = team:ch784
+use:box-premiere-4k = team:ch2297
